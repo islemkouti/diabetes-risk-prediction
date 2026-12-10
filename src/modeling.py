@@ -9,7 +9,7 @@ from imblearn.over_sampling import SMOTENC
 from imblearn.pipeline import Pipeline
 
 from sklearn.model_selection import (
-    StratifiedKFold,
+    StratifiedGroupKFold,
     cross_validate,
     cross_val_predict
 )
@@ -65,10 +65,21 @@ def prepare_data(df, scenario):
     return X, y
 
 
-def get_cv():
-    """Construit la validation croisée stratifiée."""
+def get_groups(df):
+    """Construit les groupes communs aux scénarios A et B."""
 
-    return StratifiedKFold(
+    X_B, _ = prepare_data(df, "B")
+
+    return X_B.groupby(
+        X_B.columns.tolist(),
+        sort=False,
+        dropna=False
+    ).ngroup().to_numpy()
+
+def get_cv():
+    """Construit la validation croisée stratifiée groupée."""
+
+    return StratifiedGroupKFold(
         n_splits=N_SPLITS,
         shuffle=True,
         random_state=RANDOM_STATE
@@ -133,9 +144,11 @@ def evaluate_model(
     use_smote=True,
     n_jobs=-1
 ):
-    """Évalue un modèle par validation croisée stratifiée."""
+    """Évalue un modèle par validation croisée groupée."""
 
     X, y = prepare_data(df, scenario)
+
+    groups = get_groups(df)
 
     pipeline = build_pipeline(
         model,
@@ -143,11 +156,15 @@ def evaluate_model(
         use_smote=use_smote
     )
 
+    splits = list(
+        get_cv().split(X, y, groups)
+    )
+
     scores = cross_validate(
         pipeline,
         X,
         y,
-        cv=get_cv(),
+        cv=splits,
         scoring=SCORING,
         n_jobs=n_jobs,
         return_train_score=False,
@@ -177,9 +194,11 @@ def get_oof_predictions(
     method="predict",
     n_jobs=-1
 ):
-    """Génère les prédictions hors entraînement."""
+    """Génère les prédictions OOF par validation groupée."""
 
     X, y = prepare_data(df, scenario)
+
+    groups = get_groups(df)
 
     pipeline = build_pipeline(
         model,
@@ -187,11 +206,15 @@ def get_oof_predictions(
         use_smote=use_smote
     )
 
+    splits = list(
+        get_cv().split(X, y, groups)
+    )
+
     predictions = cross_val_predict(
         pipeline,
         X,
         y,
-        cv=get_cv(),
+        cv=splits,
         method=method,
         n_jobs=n_jobs
     )
