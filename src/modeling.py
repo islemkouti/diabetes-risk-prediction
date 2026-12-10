@@ -1,40 +1,199 @@
-"""Fonctions communes aux scénarios A et B."""
+
+"""Fonctions communes de modélisation pour les scénarios A et B."""
+
 from pathlib import Path
 
 import pandas as pd
-from imblearn.over_sampling import SMOTE
+
+from imblearn.over_sampling import SMOTENC
 from imblearn.pipeline import Pipeline
-from sklearn.model_selection import train_test_split
 
-from src.preprocessing import TARGET, get_columns, get_preprocessor
+from sklearn.model_selection import (
+    StratifiedKFold,
+    cross_validate,
+    cross_val_predict
+)
 
+from sklearn.metrics import (
+    make_scorer,
+    recall_score,
+    precision_score,
+    f1_score
+)
+
+from src.preprocessing import (
+    TARGET,
+    get_columns,
+    get_preprocessor,
+    get_categorical_indices
+)
+
+
+# Paramètres généraux
 RANDOM_STATE = 42
-DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "diabetes_clean.csv"
+N_SPLITS = 5
+
+DATA_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "data"
+    / "diabetes_clean.csv"
+)
 
 
 def load_clean_data(path=DATA_PATH):
+    """Charge le dataset nettoyé."""
+
     return pd.read_csv(path)
 
 
 def get_feature_columns(scenario):
-    """Colonnes utilisées par le scénario 'A' ou 'B'."""
+    """Retourne les variables du scénario demandé."""
+
     num, binary, cat = get_columns(scenario)
+
     return num + binary + cat
 
 
-def split_data(df, test_size=0.2, random_state=RANDOM_STATE):
-    """Séparation train/test stratifiée, identique pour tout le monde."""
-    X = df.drop(columns=TARGET)
-    y = df[TARGET]
-    return train_test_split(
-        X, y, test_size=test_size, stratify=y, random_state=random_state
+def prepare_data(df, scenario):
+    """Prépare X et y sans séparation fixe train/test."""
+
+    columns = get_feature_columns(scenario)
+
+    X = df[columns].copy()
+    y = df[TARGET].copy()
+
+    return X, y
+
+
+def get_cv():
+    """Construit la validation croisée stratifiée."""
+
+    return StratifiedKFold(
+        n_splits=N_SPLITS,
+        shuffle=True,
+        random_state=RANDOM_STATE
     )
 
 
 def build_pipeline(model, scenario, use_smote=True):
-    """Prétraitement -> (SMOTE) -> modèle, pour le scénario demandé."""
-    steps = [("prep", get_preprocessor(scenario))]
+    """Construit le pipeline de modélisation."""
+
+    steps = [
+        ("prep", get_preprocessor(scenario))
+    ]
+
     if use_smote:
-        steps.append(("smote", SMOTE(random_state=RANDOM_STATE)))
+
+        steps.append(
+            (
+                "smote",
+                SMOTENC(
+                    categorical_features=get_categorical_indices(
+                        scenario
+                    ),
+                    random_state=RANDOM_STATE
+                )
+            )
+        )
+
     steps.append(("model", model))
+
     return Pipeline(steps)
+
+
+# Métriques d'évaluation
+SCORING = {
+    "accuracy": "accuracy",
+
+    "recall": make_scorer(
+        recall_score,
+        zero_division=0
+    ),
+
+    "precision": make_scorer(
+        precision_score,
+        zero_division=0
+    ),
+
+    "f1": make_scorer(
+        f1_score,
+        zero_division=0
+    ),
+
+    "roc_auc": "roc_auc",
+
+    "average_precision": "average_precision"
+}
+
+
+def evaluate_model(
+    model,
+    df,
+    scenario,
+    use_smote=True,
+    n_jobs=-1
+):
+    """Évalue un modèle par validation croisée stratifiée."""
+
+    X, y = prepare_data(df, scenario)
+
+    pipeline = build_pipeline(
+        model,
+        scenario,
+        use_smote=use_smote
+    )
+
+    scores = cross_validate(
+        pipeline,
+        X,
+        y,
+        cv=get_cv(),
+        scoring=SCORING,
+        n_jobs=n_jobs,
+        return_train_score=False,
+        error_score="raise"
+    )
+
+    results = []
+
+    for metric in SCORING:
+
+        values = scores[f"test_{metric}"]
+
+        results.append({
+            "Metric": metric,
+            "Mean": values.mean(),
+            "Std": values.std()
+        })
+
+    return pd.DataFrame(results)
+
+
+def get_oof_predictions(
+    model,
+    df,
+    scenario,
+    use_smote=True,
+    method="predict",
+    n_jobs=-1
+):
+    """Génère les prédictions hors entraînement."""
+
+    X, y = prepare_data(df, scenario)
+
+    pipeline = build_pipeline(
+        model,
+        scenario,
+        use_smote=use_smote
+    )
+
+    predictions = cross_val_predict(
+        pipeline,
+        X,
+        y,
+        cv=get_cv(),
+        method=method,
+        n_jobs=n_jobs
+    )
+
+    return predictions
