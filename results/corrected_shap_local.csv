@@ -1,0 +1,15 @@
+Scenario,Row,Feature,SHAP,Unit
+A,2547,age,-0.0731890939436655,raw_probability
+A,2547,bmi,-0.035147519384565576,raw_probability
+A,2547,HbA1c_level,-0.24866639279762667,raw_probability
+A,2547,blood_glucose_level,-0.20361572652668153,raw_probability
+A,2547,hypertension,-0.004631658640601222,raw_probability
+A,2547,heart_disease,-0.0021859642886764923,raw_probability
+A,2547,smoking_history,-0.0011179293306048928,raw_probability
+A,2547,gender,-0.0001802402241299259,raw_probability
+B,2547,age,-1.5499032045285615,log_odds
+B,2547,bmi,-0.4514861501841412,log_odds
+B,2547,hypertension,-0.0886852114360414,log_odds
+B,2547,heart_disease,-0.07928278641022402,log_odds
+B,2547,smoking_history,-0.060897411041904555,log_odds
+B,2547,gender,-0.05889386302465998,log_odds

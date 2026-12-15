@@ -1,0 +1,3 @@
+Scenario,N,RawMaxError,CalibratedMaxError,ClassMismatches,InputHashMatch,ModelSHA256Match,Threshold
+A,96128,0.0,0.0,0,True,True,0.1770835239259069
+B,96128,0.0,0.0,0,True,True,0.06608347424615926

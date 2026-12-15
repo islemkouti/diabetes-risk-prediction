@@ -1,0 +1,38 @@
+{
+  "python": "3.14.4",
+  "packages": {
+    "numpy": "2.5.4",
+    "pandas": "3.1.0",
+    "scikit-learn": "1.9.1",
+    "imbalanced-learn": "0.14.2",
+    "joblib": "1.6.0",
+    "scipy": "1.18.1",
+    "shap": "0.54.1",
+    "xgboost": "3.4.1",
+    "matplotlib": "3.11.2"
+  },
+  "models": [
+    {
+      "scenario": "A",
+      "model": "RandomForestClassifier",
+      "threshold": 0.1770835239259069,
+      "internal_recall": 0.8500353690167414,
+      "internal_precision": 0.5881393262093156,
+      "observations": 96128
+    },
+    {
+      "scenario": "B",
+      "model": "GradientBoostingClassifier",
+      "threshold": 0.06608347424615926,
+      "internal_recall": 0.8515680264088659,
+      "internal_precision": 0.18560012333941464,
+      "observations": 96128
+    }
+  ],
+  "strategy": "class_age",
+  "warning": "Prototype universitaire non valide cliniquement.",
+  "sha256": {
+    "A": "86f4ab56f0e6ccf355c5e5932b2189da0bd61d43310478888f41d612ac73b337",
+    "B": "f354a83387df0f1206d0af928f20acd7063693d4312c309a7b74cc3ff04cf556"
+  }
+}
