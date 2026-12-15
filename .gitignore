@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Sauvegardes locales et fichiers temporaires
+app_v1_backup.py
+.tmp/
