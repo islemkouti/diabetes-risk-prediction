@@ -1,0 +1,33 @@
+{
+  "python": "3.14.4",
+  "packages": {
+    "numpy": "2.5.4",
+    "pandas": "3.1.0",
+    "scikit-learn": "1.9.1",
+    "imbalanced-learn": "0.14.2",
+    "joblib": "1.6.0",
+    "scipy": "1.18.1",
+    "shap": "0.54.1",
+    "xgboost": "3.4.1",
+    "matplotlib": "3.11.2"
+  },
+  "models": [
+    {
+      "scenario": "A",
+      "model": "RandomForestClassifier",
+      "threshold": 0.16026341258289606,
+      "internal_recall": 0.8500353690167414,
+      "internal_precision": 0.5652685221481771,
+      "observations": 96128
+    },
+    {
+      "scenario": "B",
+      "model": "GradientBoostingClassifier",
+      "threshold": 0.07482539464638867,
+      "internal_recall": 0.8506248526290969,
+      "internal_precision": 0.19214892540413858,
+      "observations": 96128
+    }
+  ],
+  "warning": "Prototype de depistage, non valide cliniquement; pas de diagnostic."
+}
