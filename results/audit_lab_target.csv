@@ -1,0 +1,7 @@
+Variable,Threshold,Above_or_equal,N,Positive,Prevalence
+HbA1c_level,6.5,False,76028,3303,0.04344452043983795
+HbA1c_level,6.5,True,20100,5179,0.2576616915422886
+blood_glucose_level,126.0,False,27010,0,0.0
+blood_glucose_level,126.0,True,69118,8482,0.12271767122891288
+blood_glucose_level,200.0,False,85575,4571,0.053415132924335376
+blood_glucose_level,200.0,True,10553,3911,0.37060551501942574
