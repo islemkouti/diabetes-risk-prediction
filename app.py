@@ -1,204 +1,367 @@
-"""Interface pédagogique V2 — modèles corrigés, sans réentraînement."""
-from pathlib import Path
+"""Test du diabète : interface grand public.
+
+Le modèle n'est pas réentraîné ici : l'application charge les modèles
+sauvegardés dans models/corrected et calcule une estimation.
+"""
 import hashlib
 import json
 import platform
 from importlib.metadata import version
+from pathlib import Path
+
 import joblib
 import numpy as np
 import pandas as pd
-import streamlit as st
 import shap
-import altair as alt
+import streamlit as st
+import streamlit.components.v1 as components
+from streamlit import config
 
-ROOT = Path(__file__).resolve().parent
-MODELS = ROOT / 'models' / 'corrected'
-LABELS = {'age':'Âge','bmi':'IMC','HbA1c_level':'HbA1c','blood_glucose_level':'Glycémie','hypertension':'Hypertension','heart_disease':'Maladie cardiaque','smoking_history':'Tabagisme','gender':'Genre'}
-NAVY, TEAL, ORANGE = '#173451', '#168b91', '#c65d45'
-st.set_page_config(page_title='Diabetes Risk Prediction', page_icon='🩺', layout='wide')
-st.markdown('''<style>
-[data-testid="stSidebar"] {background:#173451;}
-[data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] span {color:#eef6fa;}
-[data-testid="stMetric"] {border:1px solid #b9cdd5;border-radius:12px;padding:14px;}
-.stButton button {border-radius:9px;}
-h1,h2,h3 {letter-spacing:-0.025em;}
-</style>''', unsafe_allow_html=True)
+MODELS = Path(__file__).resolve().parent / "models" / "corrected"
 
-@st.cache_resource
+st.set_page_config(page_title="Test du diabète", page_icon="🔵", layout="centered")
+
+# Thème clair pour tout le monde, même si l'appareil est en mode sombre.
+THEME = {
+    "theme.base": "light",
+    "theme.primaryColor": "#1D5FBF",
+    "theme.backgroundColor": "#FFFFFF",
+    "theme.secondaryBackgroundColor": "#EDF3FB",
+    "theme.textColor": "#14294A",
+}
+if st.get_option("theme.primaryColor") != THEME["theme.primaryColor"]:
+    for option, value in THEME.items():
+        config.set_option(option, value)
+    st.rerun()
+
+st.markdown(
+    """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap');
+.stApp, .stApp p, .stApp label, .stApp input, .stApp button, .stApp h1, .stApp h2, .stApp h3, .stApp li {
+  font-family: 'Atkinson Hyperlegible', Verdana, sans-serif;
+}
+[data-testid="stHeader"], [data-testid="stToolbar"], footer {display: none;}
+.stApp {
+  background-color: #D3E4F8;
+  background-image:
+    radial-gradient(circle at 8% 18%, #BCD5F3 0 150px, transparent 151px),
+    radial-gradient(circle at 94% 8%, #E6F0FC 0 210px, transparent 211px),
+    radial-gradient(circle at 90% 78%, #BCD5F3 0 190px, transparent 191px),
+    radial-gradient(circle at 4% 92%, #E6F0FC 0 230px, transparent 231px);
+  background-attachment: fixed;
+}
+[data-testid="stAppViewContainer"], [data-testid="stMain"] {background: transparent;}
+.block-container {
+  max-width: 780px; margin: 2.5rem auto; padding: 2.5rem 2.5rem 2rem;
+  background: #FFFFFF; border-radius: 20px;
+}
+.stApp h1 {font-size: 2.5rem; line-height: 1.12; letter-spacing: -0.02em; padding: 0 0 .5rem; color: #14294A;}
+.stApp h2 {font-size: 1.4rem; padding: 1.6rem 0 .3rem; color: #14294A;}
+.stApp p.intro {font-size: 1.15rem; line-height: 1.5; margin: 0 0 .5rem;}
+[data-testid="stWidgetLabel"] p {font-size: 1.05rem; font-weight: 700;}
+[data-testid="stNumberInput"] input {font-size: 1.1rem; padding: .7rem .8rem;}
+[data-testid="stRadio"] [role="radiogroup"] {gap: .4rem 1.5rem;}
+[data-testid="stRadio"] [role="radiogroup"] p {font-size: 1.05rem;}
+[data-testid="stRadioOption"] > div > div:first-child {border-color: #5F7EA8;}
+.stButton button {min-height: 3.25rem; border-radius: 10px;}
+.stButton button p {font-size: 1.1rem; font-weight: 700;}
+.verdict {border-radius: 16px; padding: 1.5rem 1.6rem 1.6rem; margin: .4rem 0 1rem;}
+.verdict.low {background: #E3EEFB;}
+.verdict.high {background: #FFF0CF;}
+.stApp .verdict p.big {font-size: 1.9rem; line-height: 1.2; font-weight: 700; margin: 0 0 .5rem; letter-spacing: -0.01em;}
+.stApp .verdict p.txt {font-size: 1.1rem; line-height: 1.5; margin: 0;}
+.people {display: grid; grid-template-columns: repeat(20, 1fr); gap: 6px; max-width: 470px; margin: 1.3rem 0 0;}
+.people i {display: block; aspect-ratio: 1; border-radius: 50%; background: #fff; border: 2px solid #8FA9CB;}
+.people i.on {background: #C26A00; border-color: #C26A00;}
+.reasons {margin: 0; padding-left: 1.2rem; font-size: 1.08rem; line-height: 1.7;}
+.stApp p.small {font-size: .97rem; line-height: 1.5; color: #475A78; margin-top: 1.6rem;}
+@media (max-width: 820px) {
+  .block-container {margin: 1rem .75rem; width: auto; padding: 1.6rem 1.2rem;}
+}
+@media (max-width: 560px) {
+  .stApp h1 {font-size: 2rem;}
+  .people {grid-template-columns: repeat(10, 1fr); max-width: 250px;}
+}
+</style>
+""",
+    unsafe_allow_html=True,
+)
+
+
+# ---------------------------------------------------------------- Modèles
+@st.cache_resource(show_spinner="Préparation du test…")
 def load_models():
-    manifest = json.loads((MODELS/'model_metadata.json').read_text(encoding='utf-8'))
-    if platform.python_version() != manifest['python']:
-        raise RuntimeError('Version Python différente de celle de l’export.')
-    for package in ['numpy','pandas','scikit-learn','imbalanced-learn','joblib','scipy','shap','matplotlib']:
-        if version(package) != manifest['packages'][package]:
-            raise RuntimeError(f'Version incompatible : {package}. Attendu : {manifest["packages"][package]}')
+    manifest = json.loads((MODELS / "model_metadata.json").read_text(encoding="utf-8"))
+    if platform.python_version_tuple()[:2] != tuple(manifest["python"].split(".")[:2]):
+        raise RuntimeError(f"Python {manifest['python']} attendu.")
+    for package in ("numpy", "pandas", "scikit-learn", "imbalanced-learn", "joblib", "scipy", "shap"):
+        if version(package) != manifest["packages"][package]:
+            raise RuntimeError(f"{package} {manifest['packages'][package]} attendu.")
     bundles = {}
-    for s in ('A','B'):
-        path = MODELS/f'model_{s}.joblib'
-        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest['sha256'][s]:
-            raise RuntimeError(f'Empreinte du modèle {s} incorrecte.')
-        b = joblib.load(path)
-        if b['scenario'] != s or b['strategy'] != 'class_age' or b['calibration_method'] != 'logit_sigmoid':
-            raise RuntimeError('Métadonnées du modèle inattendues.')
-        if not 0 <= b['threshold'] <= 1:
-            raise RuntimeError('Seuil invalide.')
-        bundles[s] = b
+    for name in ("A", "B"):
+        path = MODELS / f"model_{name}.joblib"
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["sha256"][name]:
+            raise RuntimeError(f"Le fichier du modèle {name} a été modifié.")
+        bundles[name] = joblib.load(path)
     return bundles
 
+
 def predict(bundle, values):
-    frame = pd.DataFrame([values]).loc[:,bundle['feature_columns']]
-    raw = bundle['pipeline'].predict_proba(frame)[:,1]
-    eps = bundle['probability_clip']
-    p = np.clip(raw,eps,1-eps)
-    prob = float(bundle['calibrator'].predict_proba(np.log(p/(1-p)).reshape(-1,1))[0,1])
-    if not np.isfinite(prob) or not 0 <= prob <= 1:
-        raise ValueError('Probabilité invalide.')
-    return frame,float(raw[0]),prob
+    """Renvoie (données préparées, probabilité entre 0 et 1)."""
+    frame = pd.DataFrame([values]).loc[:, bundle["feature_columns"]]
+    raw = bundle["pipeline"].predict_proba(frame)[:, 1]
+    eps = bundle["probability_clip"]
+    p = np.clip(raw, eps, 1 - eps)
+    logit = np.log(p / (1 - p)).reshape(-1, 1)
+    return frame, float(bundle["calibrator"].predict_proba(logit)[0, 1])
 
-def explain(s,b,frame,raw):
-    z = b['pipeline'].named_steps['prep'].transform(frame)
-    model = b['pipeline'].named_steps['model']
-    expl = shap.TreeExplainer(model)
-    vals = np.asarray(expl.shap_values(z))
-    if vals.ndim == 3: vals = vals[:,:,1]
-    if vals.shape != z.shape: raise ValueError('Dimensions SHAP inattendues.')
-    base = float(np.asarray(expl.expected_value).ravel()[-1])
-    expected = raw if s=='A' else float(model.decision_function(z)[0])
-    np.testing.assert_allclose(base+vals.sum(),expected,atol=1e-5,rtol=1e-5)
-    table = pd.DataFrame({'Variable':[LABELS[k] for k in b['feature_columns']], 'SHAP':vals[0]})
-    table['Importance'] = table.SHAP.abs()
-    table = table.sort_values('Importance',ascending=False)
-    unit = 'probabilité brute' if s=='A' else 'log-odds'
-    chart = alt.Chart(table).mark_bar(cornerRadiusEnd=3).encode(y=alt.Y('Variable:N',sort=table.Variable.tolist(),title=None),x=alt.X('SHAP:Q',title='Contribution SHAP — '+unit),color=alt.condition(alt.datum.SHAP>0,alt.value(ORANGE),alt.value(TEAL)),tooltip=['Variable',alt.Tooltip('SHAP:Q',format='.6f')]).properties(height=250)
-    st.altair_chart(chart,use_container_width=True)
-    st.caption('Orange : augmente la sortie brute ; turquoise : la diminue. Contributions non causales, non exprimées en probabilité calibrée. Les unités A et B diffèrent.')
-    with st.expander('Valeurs SHAP détaillées'):
-        st.dataframe(table[['Variable','SHAP']],hide_index=True,use_container_width=True)
 
-def result(s,bundle,values):
-    st.subheader(f'Scénario {s} — '+('Random Forest' if s=='A' else 'Gradient Boosting'))
-    frame,raw,prob = predict(bundle,values)
-    threshold = float(bundle['threshold'])
-    a,b = st.columns(2)
-    a.metric('Probabilité calibrée',f'{prob:.2%}')
-    b.metric('Seuil expérimental',f'{threshold:.2%}')
-    st.markdown('**Classe prédite : '+('1 — Signal positif' if prob>=threshold else '0 — Signal négatif')+'**')
-    bar = alt.Chart(pd.DataFrame({'Score':[prob],'Ligne':['Score']})).mark_bar(color=TEAL,size=18).encode(x=alt.X('Score:Q',scale=alt.Scale(domain=[0,1]),axis=alt.Axis(format='%'),title=None),y=alt.Y('Ligne:N',axis=None),tooltip=[alt.Tooltip('Score:Q',format='.2%')])
-    rule = alt.Chart(pd.DataFrame({'Seuil':[threshold]})).mark_rule(color=ORANGE,strokeWidth=3).encode(x='Seuil:Q',tooltip=[alt.Tooltip('Seuil:Q',format='.2%')])
-    st.altair_chart((bar+rule).properties(height=48),use_container_width=True)
-    st.caption('Trait orange : seuil expérimental. Aucun signal ne constitue un diagnostic.')
-    st.markdown('**Explication individuelle SHAP**')
-    explain(s,bundle,frame,raw)
+def contributions(bundle, frame):
+    """Poids de chaque réponse dans le résultat (SHAP)."""
+    z = bundle["pipeline"].named_steps["prep"].transform(frame)
+    values = np.asarray(shap.TreeExplainer(bundle["pipeline"].named_steps["model"]).shap_values(z))
+    if values.ndim == 3:
+        values = values[:, :, 1]
+    return dict(zip(bundle["feature_columns"], values[0]))
 
-DEFAULTS = dict(age=40.,gender='Female',bmi=25.,smoking='never',hypertension=0,heart=0,hba=5.7,glucose=126)
-if 'profile' not in st.session_state: st.session_state.profile = DEFAULTS.copy()
-def remember(k):
-    st.session_state.profile[k] = st.session_state['_'+k]
-    st.session_state.pop('submitted_profile',None)
-def field(k,widget,label,*args,**kwargs):
-    key = '_'+k
-    if key not in st.session_state: st.session_state[key]=st.session_state.profile[k]
-    return widget(label,*args,key=key,on_change=remember,args=(k,),**kwargs)
-def reset():
-    st.session_state.profile=DEFAULTS.copy()
-    for k,v in DEFAULTS.items(): st.session_state['_'+k]=v
-    st.session_state.pop('submitted_profile',None)
 
-def read_results(name,filter_strategy=True):
-    path=ROOT/'results'/name
-    if not path.exists(): return None
-    data=pd.read_csv(path)
-    if filter_strategy:
-        for col in ('Strategy','Variant'):
-            if col in data.columns:
-                data=data[data[col]=='class_age']; break
-    return data
+def reasons(weights, values):
+    """Traduit les poids en phrases simples : (ce qui augmente, ce qui baisse)."""
+    sentences = {
+        "age": f"Votre âge ({values['age']:.0f} ans)",
+        "bmi": "Votre poids par rapport à votre taille",
+        "gender": "Le fait d'être " + ("un homme" if values["gender"] == "Male" else "une femme"),
+        "hypertension": "Votre hypertension" if values["hypertension"] else "Pas d'hypertension",
+        "heart_disease": "Votre maladie du cœur" if values["heart_disease"] else "Pas de maladie du cœur",
+        "smoking_history": "Le tabac" if values["smoking_history"] else "Vous n'avez jamais fumé",
+        "HbA1c_level": "Votre taux d'HbA1c",
+        "blood_glucose_level": "Votre taux de sucre dans le sang",
+    }
+    total = sum(abs(w) for w in weights.values()) or 1
+    up, down = [], []
+    for name, weight in sorted(weights.items(), key=lambda item: -abs(item[1])):
+        if abs(weight) / total < 0.05:
+            continue
+        # Ne jamais présenter le tabac ou une maladie comme une bonne nouvelle.
+        if name in ("smoking_history", "hypertension", "heart_disease") and (weight > 0) != bool(values[name]):
+            continue
+        # Idem pour des analyses au-dessus de la normale.
+        limit = {"HbA1c_level": 5.7, "blood_glucose_level": 100}.get(name)
+        if limit is not None and weight < 0 and values[name] >= limit:
+            continue
+        (up if weight > 0 else down).append(sentences[name])
+    return up[:3], down[:3]
 
-st.title('Diabetes Risk Prediction')
-st.caption('Projet universitaire • Islem Kouti & Wafa Jlassi • Classification explicable')
-st.warning('Prototype pédagogique non validé cliniquement. Il estime une classe du dataset, pas le risque futur. Aucun résultat ne confirme ni n’exclut un diabète. Ne pas utiliser pour décider de soins.')
-try: bundles=load_models()
-except Exception as exc:
-    st.error(f'Chargement impossible : {exc}'); st.stop()
-st.sidebar.title('Diabetes ML')
-st.sidebar.success('Modèles corrigés : intégrité vérifiée')
-st.sidebar.caption('Random Forest A • Gradient Boosting B • Pondération class_age')
-page=st.sidebar.radio('Navigation',['Simulation','Performances et limites','Explicabilité globale'])
-if page=='Simulation':
-    mode=st.radio('Scénario',['A','B','AB'],format_func=lambda x:{'A':'A — Avec analyses','B':'B — Sans analyses','AB':'Comparer A et B'}[x],horizontal=True,key='mode')
-    st.caption('Profils fictifs uniquement • Adultes de 18 à 80 ans • Plages et catégories du dataset.')
-    if mode!='A': st.warning('Scénario B : faible précision et détection insuffisante chez les jeunes adultes. Un signal négatif ne rassure pas sur l’état de santé.')
-    with st.container(border=True):
-        a,b=st.columns(2)
-        with a:
-            st.markdown('**Profil général**')
-            field('age',st.number_input,'Âge (années)',18.,80.,step=.1)
-            field('gender',st.selectbox,'Genre (catégories disponibles)',['Female','Male'],format_func=lambda x:{'Female':'Femme','Male':'Homme'}[x])
-            field('bmi',st.number_input,'IMC (kg/m²)',10.01,95.69,step=.01)
-            field('smoking',st.selectbox,'Historique du tabagisme',['never','current','former','ever','not current','No Info'],format_func=lambda x:{'never':'Jamais','current':'Actuel','former':'Ancien','ever':'A déjà fumé','not current':'Non actuel','No Info':'Information inconnue'}[x])
-        with b:
-            st.markdown('**Informations médicales**')
-            field('hypertension',st.radio,'Hypertension',[0,1],format_func=lambda x:'Oui' if x else 'Non',horizontal=True)
-            field('heart',st.radio,'Maladie cardiaque',[0,1],format_func=lambda x:'Oui' if x else 'Non',horizontal=True)
-            if mode!='B':
-                field('hba',st.number_input,'HbA1c (%)',3.5,9.,step=.1)
-                field('glucose',st.number_input,'Glycémie (mg/dL)',80,300)
-        a,b=st.columns(2)
-        if a.button('Calculer et expliquer',type='primary',use_container_width=True): st.session_state.submitted_profile=(mode,st.session_state.profile.copy())
-        b.button('Réinitialiser le profil',on_click=reset,use_container_width=True)
-    saved=st.session_state.get('submitted_profile')
-    if saved and saved[0]==mode:
-        p=saved[1]
-        values=dict(age=p['age'],bmi=p['bmi'],gender=p['gender'],hypertension=p['hypertension'],heart_disease=p['heart'],smoking_history=int(p['smoking']!='never'))
-        if mode!='B': values.update(HbA1c_level=p['hba'],blood_glucose_level=p['glucose'])
-        if p['smoking']=='No Info': st.info('Information inconnue encodée à 1 selon la consigne du professeur ; cela ne signifie pas que la personne fume.')
-        scenarios=('A','B') if mode=='AB' else (mode,)
-        for s,col in zip(scenarios,st.columns(len(scenarios))):
-            with col:
-                try: result(s,bundles[s],values)
-                except Exception as exc: st.error(f'Calcul du scénario {s} interrompu : {exc}')
-elif page=='Performances et limites':
-    st.header('Évaluation expérimentale et limites')
-    st.caption('Résultats OOF class_age sur la population complète du dataset ; non spécifiques aux adultes.')
-    data=read_results('correction_weight_summary.csv')
-    if data is not None and not data.empty:
-        metrics=[c for c in ['Recall','Precision','F1','AUC','FPR'] if c in data]
-        if metrics and 'Scenario' in data:
-            long=data.melt(id_vars='Scenario',value_vars=metrics,var_name='Métrique',value_name='Valeur')
-            st.altair_chart(alt.Chart(long).mark_bar().encode(x='Métrique:N',xOffset='Scenario:N',y=alt.Y('Valeur:Q',scale=alt.Scale(domain=[0,1]),axis=alt.Axis(format='%')),color=alt.Color('Scenario:N',scale=alt.Scale(range=[NAVY,TEAL])),tooltip=['Scenario','Métrique',alt.Tooltip('Valeur:Q',format='.2%')]).properties(height=300),use_container_width=True)
-        st.dataframe(data,hide_index=True,use_container_width=True)
-        if {'Scenario','TN','FP','FN','TP'}.issubset(data.columns):
-            st.subheader('Matrices de confusion OOF')
-            for (_,r),col in zip(data.iterrows(),st.columns(len(data))):
-                with col:
-                    st.markdown(f"**Scénario {r['Scenario']}**")
-                    cm=pd.DataFrame({'Réel':['0','0','1','1'],'Prédit':['0','1','0','1'],'Effectif':[r.TN,r.FP,r.FN,r.TP]})
-                    base=alt.Chart(cm).encode(x='Prédit:O',y='Réel:O')
-                    st.altair_chart((base.mark_rect().encode(color=alt.Color('Effectif:Q',scale=alt.Scale(scheme='teals')),tooltip=['Réel','Prédit','Effectif'])+base.mark_text(color='#172d42').encode(text='Effectif:Q')).properties(height=170),use_container_width=True)
-    else: st.info('Tableau OOF indisponible.')
-    st.subheader('Disparités selon l’âge')
-    age=read_results('correction_weight_age.csv')
-    if age is not None and not age.empty:
-        age_col=next((c for c in ['Age','AgeGroup','Age_group','Group','AgeBand'] if c in age),None)
-        if age_col and {'Scenario','Recall','FPR'}.issubset(age.columns):
-            long=age.melt(id_vars=['Scenario',age_col],value_vars=['Recall','FPR'],var_name='Métrique',value_name='Valeur')
-            st.altair_chart(alt.Chart(long).mark_bar().encode(x=alt.X(f'{age_col}:N',title='Tranche d’âge'),xOffset='Scenario:N',y=alt.Y('Valeur:Q',axis=alt.Axis(format='%'),scale=alt.Scale(domain=[0,1])),color='Scenario:N',column='Métrique:N',tooltip=['Scenario',age_col,'Métrique','Valeur']).properties(width=220,height=220),use_container_width=True)
-        st.dataframe(age,hide_index=True,use_container_width=True)
-    else: st.info('Résultats par âge indisponibles.')
-    st.markdown('**Limites :** sélection exploratoire sur le même dataset, absence de validation clinique indépendante, disparités selon l’âge, catégories de genre limitées et tabagisme inconnu regroupé avec les autres modalités. La restriction aux adultes ne supprime pas les disparités.')
-    st.caption('Les modèles ont été vérifiés après exportation ; la reproductibilité ne garantit pas la généralisation.')
-else:
-    st.header('Explicabilité globale')
-    st.caption('Importance SHAP des modèles corrigés exportés. Les unités des deux modèles diffèrent ; ne pas comparer directement les amplitudes.')
-    data=read_results('corrected_shap_global.csv',False)
-    if data is None or data.empty: st.info('Résultats SHAP globaux indisponibles.')
+
+# ---------------------------------------------------------------- Questions
+YES_NO = ["Non", "Oui"]
+
+
+def index_of(options, name):
+    saved = st.session_state.answers.get(name)
+    return options.index(saved) if saved in options else None
+
+
+def choice(label, options, name, **kwargs):
+    return st.radio(label, options, index=index_of(options, name), horizontal=True, key="q_" + name, **kwargs)
+
+
+def number(label, low, high, name, **kwargs):
+    return st.number_input(
+        label, low, high, value=st.session_state.answers.get(name), key="q_" + name, **kwargs
+    )
+
+
+def show_questions():
+    st.markdown("# Testez votre risque de diabète")
+    st.markdown(
+        '<p class="intro">Répondez à quelques questions. Vous aurez une estimation tout de suite, '
+        "et vos réponses ne sont pas enregistrées.</p>",
+        unsafe_allow_html=True,
+    )
+
+    a = {}
+    st.markdown("## Vous")
+    a["sexe"] = choice("Vous êtes", ["Une femme", "Un homme"], "sexe")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        a["age"] = number("Âge (ans)", 18, 100, "age", step=1, placeholder="Ex. 45")
+    with c2:
+        a["taille"] = number("Taille (cm)", 120, 220, "taille", step=1, placeholder="Ex. 168")
+    with c3:
+        a["poids"] = number("Poids (kg)", 30, 250, "poids", step=1, placeholder="Ex. 70")
+
+    st.markdown("## Votre santé")
+    a["tension"] = choice("Un médecin vous a-t-il dit que vous faites de l'hypertension ?", YES_NO, "tension")
+    a["coeur"] = choice("Avez-vous une maladie du cœur ?", YES_NO, "coeur")
+    a["tabac"] = choice("Avez-vous déjà fumé, même par le passé ?", YES_NO, "tabac")
+
+    st.markdown("## Vos analyses de sang")
+    a["analyses"] = choice(
+        "Avez-vous vos résultats de glycémie et d'HbA1c ?",
+        YES_NO,
+        "analyses",
+        help="Ces deux chiffres sont sur votre feuille de laboratoire. Avec eux, l'estimation est bien plus précise.",
+    )
+    if a["analyses"] == "Oui":
+        units = ["g/L", "mg/dL"]
+        c1, c2 = st.columns(2)
+        with c1:
+            a["hba"] = number("HbA1c (%)", 3.0, 20.0, "hba", step=0.1, format="%.1f", placeholder="Ex. 5,6")
+        with c2:
+            a["unite"] = st.radio(
+                "Unité de la glycémie", units, index=index_of(units, "unite") or 0, horizontal=True, key="q_unite"
+            )
+            if a["unite"] == "g/L":
+                a["sucre_gl"] = number("Glycémie (g/L)", 0.4, 6.0, "sucre_gl", step=0.01, format="%.2f", placeholder="Ex. 0,95")
+            else:
+                a["sucre_mg"] = number("Glycémie (mg/dL)", 40, 600, "sucre_mg", step=1, placeholder="Ex. 95")
+
+    st.write("")
+    if st.button("Voir mon résultat", type="primary", use_container_width=True):
+        names = {
+            "sexe": "femme ou homme", "age": "âge", "taille": "taille", "poids": "poids",
+            "tension": "hypertension", "coeur": "maladie du cœur", "tabac": "tabac",
+            "analyses": "analyses de sang", "hba": "HbA1c", "sucre_gl": "glycémie", "sucre_mg": "glycémie",
+        }
+        missing = [names[k] for k, v in a.items() if v is None]
+        if missing:
+            st.warning("Il manque encore : " + ", ".join(missing) + ".")
+        else:
+            st.session_state.answers = a
+            st.session_state.page = "result"
+            st.rerun()
+
+    st.markdown(
+        '<p class="small">Pour les adultes. Ce test n\'est pas fait pour les femmes enceintes ni pour les '
+        "personnes qui ont déjà un diabète. C'est un projet étudiant : il ne remplace pas un médecin.</p>",
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------- Résultat
+def back(clear):
+    if clear:
+        st.session_state.answers = {}
+    st.session_state.page = "questions"
+
+
+def show_result(bundles):
+    a = st.session_state.answers
+    values = {
+        "age": float(a["age"]),
+        "bmi": a["poids"] / (a["taille"] / 100) ** 2,
+        "gender": "Male" if a["sexe"] == "Un homme" else "Female",
+        "hypertension": int(a["tension"] == "Oui"),
+        "heart_disease": int(a["coeur"] == "Oui"),
+        "smoking_history": int(a["tabac"] == "Oui"),
+    }
+    with_blood = a["analyses"] == "Oui"
+    if with_blood:
+        values["HbA1c_level"] = float(a["hba"])
+        values["blood_glucose_level"] = float(a["sucre_gl"] * 100 if a["unite"] == "g/L" else a["sucre_mg"])
+    bundle = bundles["A" if with_blood else "B"]
+    frame, probability = predict(bundle, values)
+
+    # Repères médicaux usuels : ils passent avant l'avis du modèle.
+    lab_high = with_blood and (values["HbA1c_level"] >= 6.5 or values["blood_glucose_level"] >= 126)
+    lab_urgent = with_blood and (values["blood_glucose_level"] >= 250 or values["blood_glucose_level"] < 70)
+    model_high = probability >= bundle["threshold"]
+    high = model_high or lab_high or lab_urgent
+
+    count = int(round(probability * 100))
+    if count < 1:
+        amount = "moins d'une personne aurait"
+    elif count == 1:
+        amount = "environ 1 personne aurait"
+    elif count > 99:
+        amount = "presque toutes auraient"
     else:
-        cols={c.lower().replace('_','').replace(' ',''):c for c in data.columns}
-        sc=cols.get('scenario'); feat=next((cols[k] for k in ['feature','variable'] if k in cols),None); val=next((cols[k] for k in ['meanabsshap','meanshapabs','importance','meanabsolute shap'.replace(' ','')] if k in cols),None)
-        if sc and feat and val:
-            for s in ('A','B'):
-                q=data[data[sc]==s].copy(); q['Variable']=q[feat].map(lambda x:LABELS.get(x,x))
-                st.subheader(f'Scénario {s}')
-                st.altair_chart(alt.Chart(q).mark_bar(color=TEAL).encode(y=alt.Y('Variable:N',sort='-x'),x=alt.X(f'{val}:Q',title='Importance SHAP moyenne absolue'),tooltip=['Variable',val]).properties(height=260),use_container_width=True)
-        st.dataframe(data,hide_index=True,use_container_width=True)
-    st.caption('Les contributions SHAP décrivent le modèle, pas des effets causaux.')
+        amount = f"environ {count} auraient"
+    dots = "".join(f'<i class="{"on" if i < count else ""}"></i>' for i in range(100))
+    title = "À vérifier avec un médecin" if high else "Peu de signes de diabète"
+
+    st.markdown("# Votre résultat")
+    if high and not model_high:
+        # Analyses anormales mais modèle rassurant : on ne montre pas son chiffre.
+        detail = '<p class="txt">Vos analyses de sang méritent l\'avis d\'un médecin.</p>'
+    else:
+        detail = (
+            f'<p class="txt">Sur 100 personnes avec des réponses proches des vôtres, {amount} un diabète, '
+            f'selon notre modèle.</p><div class="people" role="img" '
+            f'aria-label="{count} personnes sur 100">{dots}</div>'
+        )
+    st.markdown(
+        f'<div class="verdict {"high" if high else "low"}"><p class="big">{title}</p>{detail}</div>',
+        unsafe_allow_html=True,
+    )
+
+    if lab_urgent:
+        st.error("Votre glycémie est très éloignée des valeurs habituelles. Contactez un médecin sans attendre, surtout si vous ne vous sentez pas bien.")
+    elif lab_high:
+        st.warning("Vos analyses dépassent les repères habituels (HbA1c 6,5 % ou glycémie à jeun 1,26 g/L). Montrez-les à un médecin.")
+
+    st.markdown("## Que faire maintenant ?")
+    if high:
+        st.markdown("Ce résultat ne veut pas dire que vous avez un diabète. " + (
+            "Parlez-en à un médecin et montrez-lui vos analyses." if with_blood
+            else "Une simple prise de sang permet de le savoir : parlez-en à un médecin ou à un pharmacien."))
+    else:
+        text = "Rien d'inquiétant dans vos réponses, mais ce test peut se tromper."
+        if not with_blood and values["age"] <= 45:
+            text += " Sans analyses de sang, il passe souvent à côté d'un diabète chez les personnes de moins de 45 ans."
+        st.markdown(text + " Si vous avez très soif, urinez souvent ou maigrissez sans raison, consultez un médecin.")
+
+    up, down = reasons(contributions(bundle, frame), values)
+    if high and not model_high:
+        up = down = []  # on ne rassure pas quand les analyses sont anormales
+    if up or down:
+        st.markdown("## Ce qui a compté dans l'estimation")
+        blocks = [("Augmente le risque estimé", up), ("Baisse le risque estimé", down)]
+        blocks = [b for b in blocks if b[1]]
+        for column, (label, items) in zip(st.columns(2), blocks):
+            with column:
+                st.markdown(
+                    f'**{label}**\n<ul class="reasons">' + "".join(f"<li>{i}</li>" for i in items) + "</ul>",
+                    unsafe_allow_html=True,
+                )
+
+    st.write("")
+    c1, c2 = st.columns(2)
+    c1.button("Modifier mes réponses", on_click=back, args=(False,), use_container_width=True)
+    c2.button("Recommencer à zéro", on_click=back, args=(True,), use_container_width=True)
+    st.markdown(
+        '<p class="small">Projet étudiant d\'Islem Kouti et Wafa Jlassi. Cette estimation vient d\'un modèle '
+        "entraîné sur environ 96 000 profils. Il n'a pas été validé par des médecins et ne donne pas de diagnostic.</p>",
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------- Page
+def scroll_to_top():
+    """Remonte en haut de l'écran quand on change de page (utile sur téléphone)."""
+    components.html(
+        """<script>
+        const go = () => parent.document.querySelectorAll('[data-testid="stMain"], section.main')
+          .forEach(e => e.scrollTo(0, 0));
+        go(); setTimeout(go, 150); setTimeout(go, 500);
+        </script>""",
+        height=0,
+    )
+
+
+st.session_state.setdefault("answers", {})
+st.session_state.setdefault("page", "questions")
+
+try:
+    models = load_models()
+except Exception as error:
+    st.error(f"Le test ne peut pas démarrer. Détail pour l'équipe : {error}")
+    st.stop()
+
+if st.session_state.page == "result":
+    show_result(models)
+    scroll_to_top()
+else:
+    show_questions()
