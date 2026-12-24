@@ -3,14 +3,21 @@
 Le modèle n'est pas réentraîné ici : l'application charge les modèles
 sauvegardés dans models/corrected et calcule une estimation.
 """
+import hashlib
+import json
+import platform
+from importlib.metadata import version
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import shap
 import streamlit as st
 import streamlit.components.v1 as components
 from streamlit import config
 
-from src.model_loader import load_models
-from src.prediction import predict
-from src.input_validation import calculate_bmi, normalize
-from src.explainability import explain
+MODELS = Path(__file__).resolve().parent / "models" / "corrected"
 
 st.set_page_config(page_title="Test du diabète", page_icon="🔵", layout="centered")
 
@@ -83,7 +90,40 @@ st.markdown(
 
 
 # ---------------------------------------------------------------- Modèles
-cached_models = st.cache_resource(load_models, show_spinner="Préparation du test…")
+@st.cache_resource(show_spinner="Préparation du test…")
+def load_models():
+    manifest = json.loads((MODELS / "model_metadata.json").read_text(encoding="utf-8"))
+    if platform.python_version_tuple()[:2] != tuple(manifest["python"].split(".")[:2]):
+        raise RuntimeError(f"Python {manifest['python']} attendu.")
+    for package in ("numpy", "pandas", "scikit-learn", "imbalanced-learn", "joblib", "scipy", "shap"):
+        if version(package) != manifest["packages"][package]:
+            raise RuntimeError(f"{package} {manifest['packages'][package]} attendu.")
+    bundles = {}
+    for name in ("A", "B"):
+        path = MODELS / f"model_{name}.joblib"
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["sha256"][name]:
+            raise RuntimeError(f"Le fichier du modèle {name} a été modifié.")
+        bundles[name] = joblib.load(path)
+    return bundles
+
+
+def predict(bundle, values):
+    """Renvoie (données préparées, probabilité entre 0 et 1)."""
+    frame = pd.DataFrame([values]).loc[:, bundle["feature_columns"]]
+    raw = bundle["pipeline"].predict_proba(frame)[:, 1]
+    eps = bundle["probability_clip"]
+    p = np.clip(raw, eps, 1 - eps)
+    logit = np.log(p / (1 - p)).reshape(-1, 1)
+    return frame, float(bundle["calibrator"].predict_proba(logit)[0, 1])
+
+
+def contributions(bundle, frame):
+    """Poids de chaque réponse dans le résultat (SHAP)."""
+    z = bundle["pipeline"].named_steps["prep"].transform(frame)
+    values = np.asarray(shap.TreeExplainer(bundle["pipeline"].named_steps["model"]).shap_values(z))
+    if values.ndim == 3:
+        values = values[:, :, 1]
+    return dict(zip(bundle["feature_columns"], values[0]))
 
 
 def reasons(weights, values):
@@ -94,14 +134,23 @@ def reasons(weights, values):
         "gender": "Le fait d'être " + ("un homme" if values["gender"] == "Male" else "une femme"),
         "hypertension": "Votre hypertension" if values["hypertension"] else "Pas d'hypertension",
         "heart_disease": "Votre maladie du cœur" if values["heart_disease"] else "Pas de maladie du cœur",
-        "smoking_history": "La réponse sur le tabac",
+        "smoking_history": "Le tabac" if values["smoking_history"] else "Vous n'avez jamais fumé",
         "HbA1c_level": "Votre taux d'HbA1c",
         "blood_glucose_level": "Votre taux de sucre dans le sang",
     }
+    total = sum(abs(w) for w in weights.values()) or 1
     up, down = [], []
-    for name, weight in sorted(weights.items(), key=lambda item: -abs(item[1]))[:3]:
-        if weight:
-            (up if weight > 0 else down).append(sentences[name])
+    for name, weight in sorted(weights.items(), key=lambda item: -abs(item[1])):
+        if abs(weight) / total < 0.05:
+            continue
+        # Ne jamais présenter le tabac ou une maladie comme une bonne nouvelle.
+        if name in ("smoking_history", "hypertension", "heart_disease") and (weight > 0) != bool(values[name]):
+            continue
+        # Idem pour des analyses au-dessus de la normale.
+        limit = {"HbA1c_level": 5.7, "blood_glucose_level": 100}.get(name)
+        if limit is not None and weight < 0 and values[name] >= limit:
+            continue
+        (up if weight > 0 else down).append(sentences[name])
     return up[:3], down[:3]
 
 
@@ -124,25 +173,12 @@ def number(label, low, high, name, **kwargs):
     )
 
 
-def disclaimer():
-    st.markdown(
-        "**Prototype universitaire pédagogique, réservé aux profils fictifs de 18 à 80 ans.** "
-        "Ce modèle sans validation clinique ne pose aucun diagnostic. Il ne peut ni confirmer "
-        "ni exclure un diabète et ne prédit pas son apparition future."
-    )
-
-
-def smoking_note():
-    st.info("Le jeu de données regroupe les réponses inconnues avec les autres réponses "
-            "codées 1. Cette limite du traitement des données ne signifie pas que la personne fume.")
-
-
 def show_questions():
-    st.markdown("# Diabète : simuler un profil")
-    disclaimer()
+    st.markdown("# Testez votre risque de diabète")
     st.markdown(
-        '<p class="intro">Les réponses sont traitées temporairement pendant la session. '
-        'Utilisez uniquement des données fictives.</p>', unsafe_allow_html=True,
+        '<p class="intro">Répondez à quelques questions. Vous aurez une estimation tout de suite, '
+        "et vos réponses ne sont pas enregistrées.</p>",
+        unsafe_allow_html=True,
     )
 
     a = {}
@@ -150,45 +186,37 @@ def show_questions():
     a["sexe"] = choice("Vous êtes", ["Une femme", "Un homme"], "sexe")
     c1, c2, c3 = st.columns(3)
     with c1:
-        a["age"] = number("Âge (ans)", 18, 80, "age", step=1, placeholder="Ex. 45")
+        a["age"] = number("Âge (ans)", 18, 100, "age", step=1, placeholder="Ex. 45")
     with c2:
         a["taille"] = number("Taille (cm)", 120, 220, "taille", step=1, placeholder="Ex. 168")
     with c3:
-        a["poids"] = number("Poids (kg)", 30.0, 250.0, "poids", step=0.1, format="%.1f", placeholder="Ex. 70")
-
-    if a["taille"] is not None and a["poids"] is not None:
-        try:
-            st.write(f"Indice de masse corporelle (IMC) : {calculate_bmi(a['taille'], a['poids']):.2f} kg/m²")
-        except ValueError as error:
-            st.warning(str(error))
+        a["poids"] = number("Poids (kg)", 30, 250, "poids", step=1, placeholder="Ex. 70")
 
     st.markdown("## Votre santé")
     a["tension"] = choice("Un médecin vous a-t-il dit que vous faites de l'hypertension ?", YES_NO, "tension")
     a["coeur"] = choice("Avez-vous une maladie du cœur ?", YES_NO, "coeur")
-    a["tabac"] = choice("Avez-vous déjà fumé, même par le passé ?", YES_NO + ["Je ne sais pas"], "tabac")
-    if a["tabac"] == "Je ne sais pas":
-        smoking_note()
+    a["tabac"] = choice("Avez-vous déjà fumé, même par le passé ?", YES_NO, "tabac")
 
     st.markdown("## Vos analyses de sang")
-    st.write("Le scénario A nécessite les deux mesures. Si vous n’en avez qu’une ou aucune, "
-             "choisissez « Non » pour utiliser le scénario B sans analyses.")
-    a["analyses"] = choice("Avez-vous les deux résultats, glycémie et HbA1c ?", YES_NO, "analyses")
+    a["analyses"] = choice(
+        "Avez-vous vos résultats de glycémie et d'HbA1c ?",
+        YES_NO,
+        "analyses",
+        help="Ces deux chiffres sont sur votre feuille de laboratoire. Avec eux, l'estimation est bien plus précise.",
+    )
     if a["analyses"] == "Oui":
-        st.caption("Limites expérimentales du modèle : HbA1c de 3,5 à 9,0 %, glycémie de 0,80 à "
-                   "3,00 g/L ou de 80 à 300 mg/dL. Ces limites ne définissent pas les valeurs "
-                   "médicales normales. Aucune conclusion médicale hors de ces limites.")
         units = ["g/L", "mg/dL"]
         c1, c2 = st.columns(2)
         with c1:
-            a["hba"] = number("HbA1c (%)", 3.5, 9.0, "hba", step=0.1, format="%.1f", placeholder="Ex. 5,6")
+            a["hba"] = number("HbA1c (%)", 3.0, 20.0, "hba", step=0.1, format="%.1f", placeholder="Ex. 5,6")
         with c2:
             a["unite"] = st.radio(
                 "Unité de la glycémie", units, index=index_of(units, "unite") or 0, horizontal=True, key="q_unite"
             )
             if a["unite"] == "g/L":
-                a["sucre_gl"] = number("Glycémie (g/L)", 0.8, 3.0, "sucre_gl", step=0.01, format="%.2f", placeholder="Ex. 0,95")
+                a["sucre_gl"] = number("Glycémie (g/L)", 0.4, 6.0, "sucre_gl", step=0.01, format="%.2f", placeholder="Ex. 0,95")
             else:
-                a["sucre_mg"] = number("Glycémie (mg/dL)", 80, 300, "sucre_mg", step=1, placeholder="Ex. 95")
+                a["sucre_mg"] = number("Glycémie (mg/dL)", 40, 600, "sucre_mg", step=1, placeholder="Ex. 95")
 
     st.write("")
     if st.button("Voir mon résultat", type="primary", use_container_width=True):
@@ -201,77 +229,96 @@ def show_questions():
         if missing:
             st.warning("Il manque encore : " + ", ".join(missing) + ".")
         else:
-            try:
-                normalize(a)
-            except ValueError as error:
-                st.warning(str(error))
-                return
             st.session_state.answers = a
             st.session_state.page = "result"
             st.rerun()
 
+    st.markdown(
+        '<p class="small">Pour les adultes. Ce test n\'est pas fait pour les femmes enceintes ni pour les '
+        "personnes qui ont déjà un diabète. C'est un projet étudiant : il ne remplace pas un médecin.</p>",
+        unsafe_allow_html=True,
+    )
 
+
+# ---------------------------------------------------------------- Résultat
 def back(clear):
     if clear:
-        for key in list(st.session_state):
-            if key.startswith("q_"):
-                del st.session_state[key]
         st.session_state.answers = {}
     st.session_state.page = "questions"
 
 
 def show_result(bundles):
     a = st.session_state.answers
-    scenario, values = normalize(a)
-    bundle = bundles[scenario]
-    try:
-        prediction = predict(bundle, values)
-    except Exception:
-        st.error("Calcul impossible. Vérifiez vos réponses.")
-        st.button("Modifier mes réponses", on_click=back, args=(False,))
-        return
-    probability = prediction.calibrated_probability
-    positive = prediction.predicted_class == 1
-    title = ("L’estimation atteint ou dépasse le seuil expérimental du modèle."
-             if positive else "L’estimation est inférieure au seuil expérimental du modèle.")
-    caution = ("Ce résultat ne constitue pas un diagnostic." if positive
-               else "Ce résultat ne permet pas d’exclure un diabète.")
-    count = round(probability * 100)
+    values = {
+        "age": float(a["age"]),
+        "bmi": a["poids"] / (a["taille"] / 100) ** 2,
+        "gender": "Male" if a["sexe"] == "Un homme" else "Female",
+        "hypertension": int(a["tension"] == "Oui"),
+        "heart_disease": int(a["coeur"] == "Oui"),
+        "smoking_history": int(a["tabac"] == "Oui"),
+    }
+    with_blood = a["analyses"] == "Oui"
+    if with_blood:
+        values["HbA1c_level"] = float(a["hba"])
+        values["blood_glucose_level"] = float(a["sucre_gl"] * 100 if a["unite"] == "g/L" else a["sucre_mg"])
+    bundle = bundles["A" if with_blood else "B"]
+    frame, probability = predict(bundle, values)
+
+    # Repères médicaux usuels : ils passent avant l'avis du modèle.
+    lab_high = with_blood and (values["HbA1c_level"] >= 6.5 or values["blood_glucose_level"] >= 126)
+    lab_urgent = with_blood and (values["blood_glucose_level"] >= 250 or values["blood_glucose_level"] < 70)
+    model_high = probability >= bundle["threshold"]
+    high = model_high or lab_high or lab_urgent
+
+    count = int(round(probability * 100))
+    if count < 1:
+        amount = "moins d'une personne aurait"
+    elif count == 1:
+        amount = "environ 1 personne aurait"
+    elif count > 99:
+        amount = "presque toutes auraient"
+    else:
+        amount = f"environ {count} auraient"
     dots = "".join(f'<i class="{"on" if i < count else ""}"></i>' for i in range(100))
+    title = "À vérifier avec un médecin" if high else "Peu de signes de diabète"
+
     st.markdown("# Votre résultat")
-    disclaimer()
+    if high and not model_high:
+        # Analyses anormales mais modèle rassurant : on ne montre pas son chiffre.
+        detail = '<p class="txt">Vos analyses de sang méritent l\'avis d\'un médecin.</p>'
+    else:
+        detail = (
+            f'<p class="txt">Sur 100 personnes avec des réponses proches des vôtres, {amount} un diabète, '
+            f'selon notre modèle.</p><div class="people" role="img" '
+            f'aria-label="{count} personnes sur 100">{dots}</div>'
+        )
     st.markdown(
-        f'<div class="verdict {"high" if positive else "low"}"><p class="big">{title}</p>'
-        f'<p class="txt">{caution}</p><p class="txt"><strong>Probabilité calibrée du modèle : '
-        f'{probability:.2%}</strong></p><div class="people" role="img" '
-        f'aria-label="{count} points colorés sur 100">{dots}</div>'
-        '<p class="txt">Ces 100 points illustrent le score arrondi du modèle. '
-        'Ils ne représentent pas une fréquence observée chez des personnes comparables.</p></div>',
+        f'<div class="verdict {"high" if high else "low"}"><p class="big">{title}</p>{detail}</div>',
         unsafe_allow_html=True,
     )
-    st.write(f"IMC calculé : {values['bmi']:.2f} kg/m²")
-    with st.expander("Détails techniques"):
-        st.write(f"Scénario {scenario} · Classe prédite : {prediction.predicted_class} · "
-                 f"Seuil expérimental : {prediction.threshold:.2%}")
-    if a["tabac"] == "Je ne sais pas":
-        smoking_note()
-    st.info("Le modèle détecte moins bien les cas chez les profils jeunes, surtout sans analyses de sang.")
-    st.markdown("## Pour toute question de santé")
-    st.write("En cas de doute ou de symptômes, consultez un professionnel de santé.")
 
-    up, down = [], []
-    try:
-        explanation = explain(bundle, prediction)
-        weights = dict(zip(prediction.frame.columns, explanation.values, strict=True))
-        up, down = reasons(weights, values)
-    except Exception:
-        st.warning("Explication indisponible pour cette estimation.")
+    if lab_urgent:
+        st.error("Votre glycémie est très éloignée des valeurs habituelles. Contactez un médecin sans attendre, surtout si vous ne vous sentez pas bien.")
+    elif lab_high:
+        st.warning("Vos analyses dépassent les repères habituels (HbA1c 6,5 % ou glycémie à jeun 1,26 g/L). Montrez-les à un médecin.")
+
+    st.markdown("## Que faire maintenant ?")
+    if high:
+        st.markdown("Ce résultat ne veut pas dire que vous avez un diabète. " + (
+            "Parlez-en à un médecin et montrez-lui vos analyses." if with_blood
+            else "Une simple prise de sang permet de le savoir : parlez-en à un médecin ou à un pharmacien."))
+    else:
+        text = "Rien d'inquiétant dans vos réponses, mais ce test peut se tromper."
+        if not with_blood and values["age"] <= 45:
+            text += " Sans analyses de sang, il passe souvent à côté d'un diabète chez les personnes de moins de 45 ans."
+        st.markdown(text + " Si vous avez très soif, urinez souvent ou maigrissez sans raison, consultez un médecin.")
+
+    up, down = reasons(contributions(bundle, frame), values)
+    if high and not model_high:
+        up = down = []  # on ne rassure pas quand les analyses sont anormales
     if up or down:
         st.markdown("## Ce qui a compté dans l'estimation")
-        st.write("Les contributions SHAP les plus fortes indiquent comment le modèle calcule son "
-                 "score brut. Elles ne prouvent aucun lien de cause à effet, ne mesurent pas le "
-                 "risque réel et ne sont pas des variations de la probabilité calibrée.")
-        blocks = [("Augmente le score brut", up), ("Diminue le score brut", down)]
+        blocks = [("Augmente le risque estimé", up), ("Baisse le risque estimé", down)]
         blocks = [b for b in blocks if b[1]]
         for column, (label, items) in zip(st.columns(2), blocks):
             with column:
@@ -308,7 +355,7 @@ st.session_state.setdefault("answers", {})
 st.session_state.setdefault("page", "questions")
 
 try:
-    models = cached_models()
+    models = load_models()
 except Exception as error:
     st.error(f"Le test ne peut pas démarrer. Détail pour l'équipe : {error}")
     st.stop()
