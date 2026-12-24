@@ -6,6 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PORT=8080 \
+    APP_ENTRYPOINT=app.py \
     OMP_NUM_THREADS=1 \
     OPENBLAS_NUM_THREADS=1 \
     MKL_NUM_THREADS=1
@@ -19,7 +20,7 @@ COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt \
     && python -m pip check
 
-COPY app.py .
+COPY app.py app_scientific.py ./
 COPY src/ ./src/
 COPY models/corrected/ ./models/corrected/
 
@@ -29,4 +30,4 @@ COPY results/corrected_shap_global.csv ./results/
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "exec python -m streamlit run app.py --server.address=0.0.0.0 --server.port=${PORT:-8080} --server.headless=true --browser.gatherUsageStats=false"]
+CMD ["sh", "-c", "case \"$APP_ENTRYPOINT\" in app.py|app_scientific.py) ;; *) echo 'Invalid APP_ENTRYPOINT: expected app.py or app_scientific.py' >&2; exit 64 ;; esac; exec python -m streamlit run \"$APP_ENTRYPOINT\" --server.address=0.0.0.0 --server.port=\"${PORT:-8080}\" --server.headless=true --browser.gatherUsageStats=false"]
