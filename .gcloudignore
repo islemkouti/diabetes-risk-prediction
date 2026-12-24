@@ -1,32 +1,33 @@
-**
+# Allow only the build inputs. Keep each parent traversable:
+# a trailing /** can also exclude the directory itself in gcloud.
+/*
+!/.gcloudignore
+!/.dockerignore
+!/Dockerfile
+!/requirements.txt
+!/app.py
+!/app_scientific.py
 
-!.gcloudignore
-!.dockerignore
-!Dockerfile
-!requirements.txt
-!app.py
-!app_scientific.py
+!/src/
+/src/*
+!/src/__init__.py
+!/src/modeling.py
+!/src/preprocessing.py
+!/src/model_loader.py
+!/src/prediction.py
+!/src/explainability.py
+!/src/input_validation.py
 
-!src/
-src/**
-!src/__init__.py
-!src/modeling.py
-!src/preprocessing.py
-!src/model_loader.py
-!src/prediction.py
-!src/explainability.py
-!src/input_validation.py
+!/models/
+/models/*
+!/models/corrected/
+/models/corrected/*
+!/models/corrected/model_A.joblib
+!/models/corrected/model_B.joblib
+!/models/corrected/model_metadata.json
 
-!models/
-models/**
-!models/corrected/
-models/corrected/**
-!models/corrected/model_A.joblib
-!models/corrected/model_B.joblib
-!models/corrected/model_metadata.json
-
-!results/
-results/**
-!results/correction_weight_summary.csv
-!results/correction_weight_age.csv
-!results/corrected_shap_global.csv
+!/results/
+/results/*
+!/results/correction_weight_summary.csv
+!/results/correction_weight_age.csv
+!/results/corrected_shap_global.csv
